@@ -6,7 +6,7 @@ import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Separator } from "@/components/ui/separator";
-import { Copy, Twitter, MessageCircle, Mail, Search, Loader2, MapPin, Grid3X3, Navigation, Route, Layers } from "lucide-react";
+import { Copy, Twitter, MessageCircle, Mail, Search, Loader2, MapPin, Grid3X3, Navigation, Route, Layers, Sun, Moon } from "lucide-react";
 import { cn } from "@/lib/utils";
 
 // Destructure with aliases to avoid conflicts
@@ -40,28 +40,21 @@ const MAP_STYLES = {
 
 const MAP_STYLE_NAMES = {
   light: "Light",
-  dark: "Dark", 
+  dark: "Night", 
   streets: "Streets",
   minimal: "Minimal",
   voyager: "Voyager",
   osm: "OpenStreetMap"
 };
 
-// Grid size in degrees (approximately 3 meters)
-const GRID_SIZE_DEGREES = 0.000027;
+const API_BASE = process.env.NEXT_PUBLIC_API_BASE_URL || "http://localhost:8080";
 
-// Snap coordinates to nearest 3x3 meter grid
-function snapToGrid(lat: number, lon: number): { lat: number; lon: number } {
-  const latGrid = Math.round(lat / GRID_SIZE_DEGREES) * GRID_SIZE_DEGREES;
-  const lonGrid = Math.round(lon / GRID_SIZE_DEGREES) * GRID_SIZE_DEGREES;
-  return { lat: latGrid, lon: lonGrid };
-}
 
 // Get OSRM route between two points
-async function getOSRMRoute(start: [number, number], end: [number, number]) {
+async function getOSRMRoute(start: [number, number], end: [number, number], profile: "driving" | "cycling" | "walking") {
   try {
     const response = await fetch(
-      `https://router.project-osrm.org/route/v1/driving/${start[0]},${start[1]};${end[0]},${end[1]}?overview=full&geometries=geojson`
+      `https://router.project-osrm.org/route/v1/${profile}/${start[0]},${start[1]};${end[0]},${end[1]}?overview=full&geometries=geojson`
     );
     const data = await response.json();
     
@@ -186,480 +179,173 @@ function MapStyleSwitcher({ style }: { style: keyof typeof MAP_STYLES }) {
   
   return null;
 }
-function SelectedGridSquare({ grid }: { grid: {lat: number; lon: number} | null }) {
-  const mapContext = useMap();
-  
-  useEffect(() => {
-    if (!mapContext?.map || !mapContext.isLoaded || !grid) return;
-    
-    const map = mapContext.map;
-    
-    // Remove existing selection layer if any
-    if (map.getLayer('selected-grid')) {
-      map.removeLayer('selected-grid');
-    }
-    if (map.getLayer('selected-grid-border')) {
-      map.removeLayer('selected-grid-border');
-    }
-    if (map.getSource('selected-grid-source')) {
-      map.removeSource('selected-grid-source');
-    }
-    
-    if (!grid) return;
-    
-    // Create a square polygon for the selected grid
-    // The grid point should be the center of the square
-    const halfSize = GRID_SIZE_DEGREES / 2;
-    const square = [
-      [grid.lon - halfSize, grid.lat - halfSize],
-      [grid.lon + halfSize, grid.lat - halfSize],
-      [grid.lon + halfSize, grid.lat + halfSize],
-      [grid.lon - halfSize, grid.lat + halfSize],
-      [grid.lon - halfSize, grid.lat - halfSize]
-    ];
-    
-    // Debug logging
-    console.log('Selected grid:', grid);
-    console.log('Grid square boundaries:', square);
-    
-    // Add selection source and layer
-    map.addSource('selected-grid-source', {
-      type: 'geojson',
-      data: {
-        type: 'Feature',
-        geometry: {
-          type: 'Polygon',
-          coordinates: [square]
-        },
-        properties: {}
-      }
-    });
-    
-    map.addLayer({
-      id: 'selected-grid',
-      type: 'fill',
-      source: 'selected-grid-source',
-      layout: {},
-      paint: {
-        'fill-color': '#ef4444',
-        'fill-opacity': 0.3
-      }
-    });
-    
-    // Add border to selected grid square
-    map.addLayer({
-      id: 'selected-grid-border',
-      type: 'line',
-      source: 'selected-grid-source',
-      layout: {},
-      paint: {
-        'line-color': '#dc2626',
-        'line-width': 2,
-        'line-opacity': 1
-      }
-    });
-    
-    return () => {
-      if (map.getLayer('selected-grid')) {
-        map.removeLayer('selected-grid');
-      }
-      if (map.getLayer('selected-grid-border')) {
-        map.removeLayer('selected-grid-border');
-      }
-      if (map.getSource('selected-grid-source')) {
-        map.removeSource('selected-grid-source');
-      }
-    };
-  }, [mapContext, grid]);
-  
-  return null;
-}
-
 function GridOverlay({ visible, onGridClick, selectedGrid }: { visible: boolean; onGridClick: (lat: number, lon: number) => void; selectedGrid: {lat: number; lon: number} | null }) {
   const mapContext = useMap();
   
   useEffect(() => {
     if (!mapContext?.map || !mapContext.isLoaded || !visible) return;
-    
+
     const map = mapContext.map;
-    
-    // Remove existing grid layers if any
-    if (map.getLayer('grid-lines')) {
-      map.removeLayer('grid-lines');
-    }
-    if (map.getLayer('grid-squares')) {
-      map.removeLayer('grid-squares');
-    }
-    if (map.getLayer('grid-squares-hover')) {
-      map.removeLayer('grid-squares-hover');
-    }
-    if (map.getLayer('grid-squares-selected')) {
-      map.removeLayer('grid-squares-selected');
-    }
-    if (map.getSource('grid-source')) {
-      map.removeSource('grid-source');
-    }
-    if (map.getSource('grid-squares-source')) {
-      map.removeSource('grid-squares-source');
-    }
-    
-    if (!visible) return;
-    
-    // Get current map bounds
-    const bounds = map.getBounds();
-    
-    // Calculate grid boundaries within Addis Ababa
-    const minLat = Math.max(bounds.getSouth(), ADDIS_BOUNDS.south);
-    const maxLat = Math.min(bounds.getNorth(), ADDIS_BOUNDS.north);
-    const minLng = Math.max(bounds.getWest(), ADDIS_BOUNDS.west);
-    const maxLng = Math.min(bounds.getEast(), ADDIS_BOUNDS.east);
-    
-    // Generate grid lines - align with the same grid as snapToGrid
-    const gridLines: number[][][] = [];
-    
-    // Use the same grid boundaries as the selection system
-    // Generate grid lines at all possible grid boundaries using Math.round() like snapToGrid
-    const gridLatMin = Math.round(ADDIS_BOUNDS.south / GRID_SIZE_DEGREES) * GRID_SIZE_DEGREES;
-    const gridLatMax = Math.round(ADDIS_BOUNDS.north / GRID_SIZE_DEGREES) * GRID_SIZE_DEGREES;
-    const gridLngMin = Math.round(ADDIS_BOUNDS.west / GRID_SIZE_DEGREES) * GRID_SIZE_DEGREES;
-    const gridLngMax = Math.round(ADDIS_BOUNDS.east / GRID_SIZE_DEGREES) * GRID_SIZE_DEGREES;
-    
-    console.log('Grid boundaries:', { gridLatMin, gridLatMax, gridLngMin, gridLngMax });
-    console.log('Visible bounds:', { minLat, maxLat, minLng, maxLng });
-    
-    // Vertical lines - at every grid boundary
-    for (let lng = gridLngMin; lng <= gridLngMax; lng += GRID_SIZE_DEGREES) {
-      if (lng >= minLng && lng <= maxLng) {
-        gridLines.push([
-          [lng, minLat],
-          [lng, maxLat]
-        ]);
-      }
-    }
-    
-    // Horizontal lines - at every grid boundary
-    for (let lat = gridLatMin; lat <= gridLatMax; lat += GRID_SIZE_DEGREES) {
-      if (lat >= minLat && lat <= maxLat) {
-        gridLines.push([
-          [minLng, lat],
-          [maxLng, lat]
-        ]);
-      }
-    }
-    
-    // Generate clickable grid squares (limited to visible area for performance)
-    const gridSquares: any[] = [];
-    
-    // Limit to visible grid squares for performance
-    const maxSquares = 1000; // Performance limit
-    let squareCount = 0;
-    
-    // Calculate visible grid boundaries that match the visible grid lines
-    // Start from the first visible grid line intersection
-    const visibleGridLatStart = Math.round(minLat / GRID_SIZE_DEGREES) * GRID_SIZE_DEGREES;
-    const visibleGridLatEnd = Math.round(maxLat / GRID_SIZE_DEGREES) * GRID_SIZE_DEGREES;
-    const visibleGridLngStart = Math.round(minLng / GRID_SIZE_DEGREES) * GRID_SIZE_DEGREES;
-    const visibleGridLngEnd = Math.round(maxLng / GRID_SIZE_DEGREES) * GRID_SIZE_DEGREES;
-    
-    // Create squares that align with visible grid lines
-    for (let lat = visibleGridLatStart; lat <= visibleGridLatEnd; lat += GRID_SIZE_DEGREES) {
-      for (let lng = visibleGridLngStart; lng <= visibleGridLngEnd; lng += GRID_SIZE_DEGREES) {
-        if (squareCount >= maxSquares) break;
-        
-        // Create square that aligns perfectly with grid lines
-        const square = [
-          [lng, lat],                    // Bottom-left corner (grid line intersection)
-          [lng + GRID_SIZE_DEGREES, lat], // Bottom-right corner
-          [lng + GRID_SIZE_DEGREES, lat + GRID_SIZE_DEGREES], // Top-right corner
-          [lng, lat + GRID_SIZE_DEGREES], // Top-left corner
-          [lng, lat]                     // Close the polygon
-        ];
-        
-        // Calculate center using the same logic as snapToGrid
-        const centerLat = Math.round((lat + GRID_SIZE_DEGREES/2) / GRID_SIZE_DEGREES) * GRID_SIZE_DEGREES;
-        const centerLng = Math.round((lng + GRID_SIZE_DEGREES/2) / GRID_SIZE_DEGREES) * GRID_SIZE_DEGREES;
-        
-        // Check if this square is selected using exact grid coordinate matching
-        const isSelected = selectedGrid && 
-          selectedGrid.lat === centerLat && 
-          selectedGrid.lon === centerLng;
-        
-        gridSquares.push({
-          type: 'Feature',
-          geometry: {
-            type: 'Polygon',
-            coordinates: [square]
-          },
-          properties: {
-            centerLat,
-            centerLng,
-            id: `grid-${squareCount}`,
-            isSelected: isSelected
-          }
-        });
-        
-        squareCount++;
-      }
-      if (squareCount >= maxSquares) break;
-    }
-    
-    // Add grid lines source and layer
-    map.addSource('grid-source', {
-      type: 'geojson',
+
+    if (map.getLayer("grid-outline")) map.removeLayer("grid-outline");
+    if (map.getLayer("grid-squares")) map.removeLayer("grid-squares");
+    if (map.getLayer("grid-squares-hover")) map.removeLayer("grid-squares-hover");
+    if (map.getLayer("grid-squares-selected")) map.removeLayer("grid-squares-selected");
+    if (map.getSource("grid-squares-source")) map.removeSource("grid-squares-source");
+
+    map.addSource("grid-squares-source", {
+      type: "geojson",
       data: {
-        type: 'FeatureCollection',
-        features: gridLines.map(line => ({
-          type: 'Feature',
-          geometry: {
-            type: 'LineString',
-            coordinates: line
-          },
-          properties: {}
-        }))
-      }
-    });
-    
-    map.addLayer({
-      id: 'grid-lines',
-      type: 'line',
-      source: 'grid-source',
-      layout: {},
-      paint: {
-        'line-color': '#3498db',
-        'line-width': 1,
-        'line-opacity': 0.8
-      }
-    });
-    
-    // Add clickable grid squares source and layer
-    map.addSource('grid-squares-source', {
-      type: 'geojson',
-      data: {
-        type: 'FeatureCollection',
-        features: gridSquares
-      }
-    });
-    
-    // Base grid squares layer (unselected)
-    map.addLayer({
-      id: 'grid-squares',
-      type: 'fill',
-      source: 'grid-squares-source',
-      layout: {},
-      paint: {
-        'fill-color': '#3498db',
-        'fill-opacity': 0.05 // Very subtle fill
+        type: "FeatureCollection",
+        features: [],
       },
-      filter: ['!=', 'isSelected', true]
     });
-    
-    // Selected grid square layer (darker and more prominent)
+
     map.addLayer({
-      id: 'grid-squares-selected',
-      type: 'fill',
-      source: 'grid-squares-source',
+      id: "grid-squares",
+      type: "fill",
+      source: "grid-squares-source",
       layout: {},
       paint: {
-        'fill-color': '#e74c3c', // Red color for selection
-        'fill-opacity': 0.4 // More prominent selection
+        "fill-color": "#2563eb",
+        "fill-opacity": 0.12,
       },
-      filter: ['==', 'isSelected', true]
+      filter: ["!=", "isSelected", true],
     });
-    
-    // Add hover effect for grid squares
+
     map.addLayer({
-      id: 'grid-squares-hover',
-      type: 'fill',
-      source: 'grid-squares-source',
+      id: "grid-squares-selected",
+      type: "fill",
+      source: "grid-squares-source",
       layout: {},
       paint: {
-        'fill-color': '#3498db',
-        'fill-opacity': 0.2 // More visible on hover
+        "fill-color": "#ef4444",
+        "fill-opacity": 0.35,
       },
-      filter: ['==', 'hover', true]
+      filter: ["==", "isSelected", true],
     });
-    
-    // Handle click events on grid squares
+
+    map.addLayer({
+      id: "grid-squares-hover",
+      type: "fill",
+      source: "grid-squares-source",
+      layout: {},
+      paint: {
+        "fill-color": "#2563eb",
+        "fill-opacity": 0.18,
+      },
+      filter: ["==", "hover", true],
+    });
+
+    map.addLayer({
+      id: "grid-outline",
+      type: "line",
+      source: "grid-squares-source",
+      layout: {},
+      paint: {
+        "line-color": "#2563eb",
+        "line-width": 1.2,
+        "line-opacity": 0.75,
+      },
+    });
+
     const handleGridClick = (e: any) => {
-      if (e.features && e.features.length > 0) {
-        const feature = e.features[0];
-        const { centerLat, centerLng } = feature.properties;
-        console.log('Grid square clicked:', { centerLat, centerLng });
-        onGridClick(centerLat, centerLng);
-      }
+      if (!e.features || e.features.length === 0) return;
+      const feature = e.features[0];
+      const { centerLat, centerLng } = feature.properties;
+      onGridClick(centerLat, centerLng);
     };
-    
-    // Handle hover events
+
     const handleMouseMove = (e: any) => {
       const map = mapContext?.map;
-      if (e.features && e.features.length > 0 && map) {
-        // Remove pointer cursor - use default cursor for grid selection
-        map.getCanvas().style.cursor = 'default';
-        // Set hover state
-        map.setFilter('grid-squares-hover', ['==', 'id', e.features[0].properties.id]);
-      } else if (map) {
-        map.getCanvas().style.cursor = '';
-        // Clear hover state
-        map.setFilter('grid-squares-hover', ['==', 'hover', false]);
+      if (!map) return;
+      if (e.features && e.features.length > 0) {
+        map.getCanvas().style.cursor = "pointer";
+        map.setFilter("grid-squares-hover", ["==", "id", e.features[0].properties.id]);
+      } else {
+        map.getCanvas().style.cursor = "";
+        map.setFilter("grid-squares-hover", ["==", "hover", false]);
       }
     };
-    
-    // Handle mouse leave
+
     const handleMouseLeave = () => {
       const map = mapContext?.map;
-      if (map) {
-        map.getCanvas().style.cursor = '';
-        map.setFilter('grid-squares-hover', ['==', 'hover', false]);
-      }
+      if (!map) return;
+      map.getCanvas().style.cursor = "";
+      map.setFilter("grid-squares-hover", ["==", "hover", false]);
     };
-    
-    map.on('click', 'grid-squares', handleGridClick);
-    map.on('mousemove', 'grid-squares', handleMouseMove);
-    map.on('mouseleave', 'grid-squares', handleMouseLeave);
-    
-    // Update grid on map move/zoom
-    const updateGrid = () => {
-      const newBounds = map.getBounds();
-      const newMinLat = Math.max(newBounds.getSouth(), ADDIS_BOUNDS.south);
-      const newMaxLat = Math.min(newBounds.getNorth(), ADDIS_BOUNDS.north);
-      const newMinLng = Math.max(newBounds.getWest(), ADDIS_BOUNDS.west);
-      const newMaxLng = Math.min(newBounds.getEast(), ADDIS_BOUNDS.east);
-      
-      const newGridLines: number[][][] = [];
-      
-      // Use the same grid boundaries as the selection system
-      // Generate grid lines at all possible grid boundaries using Math.round() like snapToGrid
-      const gridLatMin = Math.round(ADDIS_BOUNDS.south / GRID_SIZE_DEGREES) * GRID_SIZE_DEGREES;
-      const gridLatMax = Math.round(ADDIS_BOUNDS.north / GRID_SIZE_DEGREES) * GRID_SIZE_DEGREES;
-      const gridLngMin = Math.round(ADDIS_BOUNDS.west / GRID_SIZE_DEGREES) * GRID_SIZE_DEGREES;
-      const gridLngMax = Math.round(ADDIS_BOUNDS.east / GRID_SIZE_DEGREES) * GRID_SIZE_DEGREES;
-      
-      // Vertical lines - at every grid boundary
-      for (let lng = gridLngMin; lng <= gridLngMax; lng += GRID_SIZE_DEGREES) {
-        if (lng >= newMinLng && lng <= newMaxLng) {
-          newGridLines.push([
-            [lng, newMinLat],
-            [lng, newMaxLng]
-          ]);
-        }
-      }
-      
-      // Horizontal lines - at every grid boundary
-      for (let lat = gridLatMin; lat <= gridLatMax; lat += GRID_SIZE_DEGREES) {
-        if (lat >= newMinLat && lat <= newMaxLat) {
-          newGridLines.push([
-            [newMinLng, lat],
-            [newMaxLng, lat]
-          ]);
-        }
-      }
-      
-      // Update the source data
-      const source = map.getSource('grid-source');
-      if (source) {
-        (source as any).setData({
-          type: 'FeatureCollection',
-          features: newGridLines.map(line => ({
-            type: 'Feature',
-            geometry: {
-              type: 'LineString',
-              coordinates: line
-            },
-            properties: {}
-          }))
-        });
-      }
-      
-      // Update grid squares with performance limit
-      const newGridSquares: any[] = [];
-      let squareCount = 0;
-      
-      // Calculate visible grid boundaries that match the visible grid lines
-      const visibleGridLatStart = Math.round(newMinLat / GRID_SIZE_DEGREES) * GRID_SIZE_DEGREES;
-      const visibleGridLatEnd = Math.round(newMaxLat / GRID_SIZE_DEGREES) * GRID_SIZE_DEGREES;
-      const visibleGridLngStart = Math.round(newMinLng / GRID_SIZE_DEGREES) * GRID_SIZE_DEGREES;
-      const visibleGridLngEnd = Math.round(newMaxLng / GRID_SIZE_DEGREES) * GRID_SIZE_DEGREES;
-      
-      // Create squares that align with visible grid lines
-      for (let lat = visibleGridLatStart; lat <= visibleGridLatEnd; lat += GRID_SIZE_DEGREES) {
-        for (let lng = visibleGridLngStart; lng <= visibleGridLngEnd; lng += GRID_SIZE_DEGREES) {
-          if (squareCount >= maxSquares) break;
-          
-          const square = [
-            [lng, lat],
-            [lng + GRID_SIZE_DEGREES, lat],
-            [lng + GRID_SIZE_DEGREES, lat + GRID_SIZE_DEGREES],
-            [lng, lat + GRID_SIZE_DEGREES],
-            [lng, lat]
-          ];
-          
-          const centerLat = Math.round((lat + GRID_SIZE_DEGREES/2) / GRID_SIZE_DEGREES) * GRID_SIZE_DEGREES;
-          const centerLng = Math.round((lng + GRID_SIZE_DEGREES/2) / GRID_SIZE_DEGREES) * GRID_SIZE_DEGREES;
-          
-          // Check if this square is selected using exact grid coordinate matching
-          const isSelected = selectedGrid && 
-            selectedGrid.lat === centerLat && 
-            selectedGrid.lon === centerLng;
-          
-          newGridSquares.push({
-            type: 'Feature',
-            geometry: {
-              type: 'Polygon',
-              coordinates: [square]
-            },
-            properties: {
-              centerLat,
-              centerLng,
-              id: `grid-${squareCount}`,
-              isSelected: isSelected
-            }
+
+    const updateGrid = async () => {
+      const bounds = map.getBounds();
+      const minLat = Math.max(bounds.getSouth(), ADDIS_BOUNDS.south);
+      const maxLat = Math.min(bounds.getNorth(), ADDIS_BOUNDS.north);
+      const minLng = Math.max(bounds.getWest(), ADDIS_BOUNDS.west);
+      const maxLng = Math.min(bounds.getEast(), ADDIS_BOUNDS.east);
+
+      const limit = map.getZoom() >= 16 ? 1400 : 900;
+      if (map.getZoom() < 16) {
+        const squaresSource = map.getSource("grid-squares-source");
+        if (squaresSource) {
+          (squaresSource as any).setData({
+            type: "FeatureCollection",
+            features: [],
           });
-          
-          squareCount++;
         }
-        if (squareCount >= maxSquares) break;
+        return;
       }
-      
-      const squaresSource = map.getSource('grid-squares-source');
-      if (squaresSource) {
-        (squaresSource as any).setData({
-          type: 'FeatureCollection',
-          features: newGridSquares
+      const url = `${API_BASE}/grid?minLat=${minLat}&minLon=${minLng}&maxLat=${maxLat}&maxLon=${maxLng}&limit=${limit}`;
+
+      try {
+        const response = await fetch(url);
+        const data = await response.json();
+        if (data.error) return;
+
+        const features = (data.features || []).map((feature: any) => {
+          const isSelected =
+            selectedGrid &&
+            selectedGrid.lat === feature.properties.centerLat &&
+            selectedGrid.lon === feature.properties.centerLng;
+          return {
+            ...feature,
+            properties: {
+              ...feature.properties,
+              isSelected,
+            },
+          };
         });
+
+        const squaresSource = map.getSource("grid-squares-source");
+        if (squaresSource) {
+          (squaresSource as any).setData({
+            type: "FeatureCollection",
+            features,
+          });
+        }
+      } catch (error) {
+        console.error("Failed to load grid:", error);
       }
     };
-    
-    // Add event listeners for map movements
-    map.on('moveend', updateGrid);
-    map.on('zoomend', updateGrid);
-    
-    // Cleanup
+
+    map.on("click", "grid-squares", handleGridClick);
+    map.on("mousemove", "grid-squares", handleMouseMove);
+    map.on("mouseleave", "grid-squares", handleMouseLeave);
+    map.on("moveend", updateGrid);
+    map.on("zoomend", updateGrid);
+
+    updateGrid();
+
     return () => {
-      map.off('click', 'grid-squares', handleGridClick);
-      map.off('mousemove', 'grid-squares', handleMouseMove);
-      map.off('mouseleave', 'grid-squares', handleMouseLeave);
-      map.off('moveend', updateGrid);
-      map.off('zoomend', updateGrid);
-      if (map.getLayer('grid-lines')) {
-        map.removeLayer('grid-lines');
-      }
-      if (map.getLayer('grid-squares')) {
-        map.removeLayer('grid-squares');
-      }
-      if (map.getLayer('grid-squares-selected')) {
-        map.removeLayer('grid-squares-selected');
-      }
-      if (map.getLayer('grid-squares-hover')) {
-        map.removeLayer('grid-squares-hover');
-      }
-      if (map.getSource('grid-source')) {
-        map.removeSource('grid-source');
-      }
-      if (map.getSource('grid-squares-source')) {
-        map.removeSource('grid-squares-source');
-      }
+      map.off("click", "grid-squares", handleGridClick);
+      map.off("mousemove", "grid-squares", handleMouseMove);
+      map.off("mouseleave", "grid-squares", handleMouseLeave);
+      map.off("moveend", updateGrid);
+      map.off("zoomend", updateGrid);
+      if (map.getLayer("grid-outline")) map.removeLayer("grid-outline");
+      if (map.getLayer("grid-squares")) map.removeLayer("grid-squares");
+      if (map.getLayer("grid-squares-selected")) map.removeLayer("grid-squares-selected");
+      if (map.getLayer("grid-squares-hover")) map.removeLayer("grid-squares-hover");
+      if (map.getSource("grid-squares-source")) map.removeSource("grid-squares-source");
     };
-    
   }, [mapContext, visible, onGridClick, selectedGrid]);
   
   return null;
@@ -700,7 +386,14 @@ export default function AddisMap() {
   const [mapZoom, setMapZoom] = useState(13);
   const [showRoute, setShowRoute] = useState(false);
   const [osrmRoute, setOsrmRoute] = useState<[number, number][] | null>(null);
+  const [routeProfile, setRouteProfile] = useState<"driving" | "cycling" | "walking">("driving");
   const [mapStyle, setMapStyle] = useState<keyof typeof MAP_STYLES>("light");
+  const [theme, setTheme] = useState<"light" | "dark">("light");
+  const [searchLanguage, setSearchLanguage] = useState<"amharic" | "english">("amharic");
+  const searchPlaceholder =
+    searchLanguage === "english"
+      ? "Search 3-word address (e.g., river.green.safari)"
+      : "Search 3-word address (e.g., ቅጠል.አልብወታዊ.ሹሌን)";
 
   // Cache for API responses
   const apiCache = useRef(new Map<string, { data: LocationData; timestamp: number }>());
@@ -712,15 +405,21 @@ export default function AddisMap() {
     setTimeout(() => setStatusMessage(null), 3000);
   }, []);
 
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    document.documentElement.classList.toggle("dark", theme === "dark");
+  }, [theme]);
+
   // Get location from coordinates
   const getLocationFromCoords = useCallback(async (lat: number, lon: number) => {
-    const cacheKey = `${lat.toFixed(4)},${lon.toFixed(4)}`;
+    const cacheKey = `${lat.toFixed(7)},${lon.toFixed(7)}:${searchLanguage}`;
     
     // Check cache first
     if (apiCache.current.has(cacheKey)) {
       const cached = apiCache.current.get(cacheKey)!;
       if (Date.now() - cached.timestamp < CACHE_DURATION) {
         setCurrentLocation(cached.data);
+        setSelectedGrid({ lat: cached.data.lat, lon: cached.data.lon });
         return;
       }
     }
@@ -728,7 +427,9 @@ export default function AddisMap() {
     setIsLoading(true);
     
     try {
-      const response = await fetch(`http://localhost:8080/reverse?lat=${lat}&lon=${lon}`);
+      const response = await fetch(
+        `${API_BASE}/reverse?lat=${lat}&lon=${lon}&lang=${searchLanguage}`
+      );
       const data = await response.json();
       
       if (data.error) {
@@ -748,6 +449,7 @@ export default function AddisMap() {
       });
 
       setCurrentLocation(locationData);
+      setSelectedGrid({ lat: locationData.lat, lon: locationData.lon });
       showStatus("Location found!", "success");
       
     } catch (error) {
@@ -755,21 +457,21 @@ export default function AddisMap() {
     } finally {
       setIsLoading(false);
     }
-  }, [showStatus]);
+  }, [showStatus, searchLanguage]);
 
   // Search by words
   const searchByWords = useCallback(async () => {
     const words = searchWords.trim();
     
     if (!words) {
-      showStatus("Please enter 3 Amharic words", "error");
+      showStatus("Please enter 3 words", "error");
       return;
     }
 
     setIsLoading(true);
     
     try {
-      const cacheKey = `words:${words}`;
+      const cacheKey = `words:${words}:${searchLanguage}`;
       let data: LocationData | null = null;
       
       // Check cache first
@@ -781,7 +483,9 @@ export default function AddisMap() {
       }
       
       if (!data) {
-        const response = await fetch(`http://localhost:8080/forward?words=${encodeURIComponent(words)}`);
+        const response = await fetch(
+          `${API_BASE}/forward?words=${encodeURIComponent(words)}&lang=${searchLanguage}`
+        );
         const result = await response.json();
         
         if (result.error) {
@@ -805,6 +509,7 @@ export default function AddisMap() {
       setMapCenter([data.lon, data.lat]);
       setMapZoom(16);
       setCurrentLocation(data);
+      setSelectedGrid({ lat: data.lat, lon: data.lon });
       showStatus("Location found!", "success");
       
     } catch (error) {
@@ -812,7 +517,7 @@ export default function AddisMap() {
     } finally {
       setIsLoading(false);
     }
-  }, [searchWords, showStatus]);
+  }, [searchWords, showStatus, searchLanguage]);
 
   // Get user's current location
   const getUserLocation = useCallback(async () => {
@@ -843,7 +548,9 @@ export default function AddisMap() {
         
         // Get words for user's location
         try {
-          const response = await fetch(`http://localhost:8080/reverse?lat=${latitude}&lon=${longitude}`);
+          const response = await fetch(
+            `${API_BASE}/reverse?lat=${latitude}&lon=${longitude}&lang=${searchLanguage}`
+          );
           const data = await response.json();
           
           if (data.error) {
@@ -859,7 +566,7 @@ export default function AddisMap() {
           setUserLocation(locationData);
           
           // Center map on user location
-          setMapCenter([longitude, latitude]);
+          setMapCenter([locationData.lon, locationData.lat]);
           setMapZoom(15);
           
           showStatus("Your location found!", "success");
@@ -897,7 +604,7 @@ export default function AddisMap() {
         maximumAge: 60000
       }
     );
-  }, [showStatus]);
+  }, [showStatus, searchLanguage]);
 
   // Set manual location (fallback for geolocation issues)
   const setManualLocation = useCallback((lat: number, lon: number) => {
@@ -909,7 +616,7 @@ export default function AddisMap() {
     }
     
     // Get words for the location
-    fetch(`http://localhost:8080/reverse?lat=${lat}&lon=${lon}`)
+    fetch(`${API_BASE}/reverse?lat=${lat}&lon=${lon}&lang=${searchLanguage}`)
       .then(response => response.json())
       .then(data => {
         if (data.error) {
@@ -923,14 +630,14 @@ export default function AddisMap() {
         };
 
         setUserLocation(locationData);
-        setMapCenter([lon, lat]);
+        setMapCenter([locationData.lon, locationData.lat]);
         setMapZoom(15);
         showStatus("Manual location set!", "success");
       })
       .catch(error => {
         showStatus(`Error getting location words: ${error.message}`, "error");
       });
-  }, [showStatus]);
+  }, [showStatus, searchLanguage]);
 
   // Toggle route between user location and searched location
   const toggleRoute = useCallback(async () => {
@@ -942,7 +649,11 @@ export default function AddisMap() {
     if (!showRoute) {
       // Get OSRM route
       showStatus("Calculating route...", "success");
-      const route = await getOSRMRoute([userLocation.lon, userLocation.lat], [currentLocation.lon, currentLocation.lat]);
+      const route = await getOSRMRoute(
+        [userLocation.lon, userLocation.lat],
+        [currentLocation.lon, currentLocation.lat],
+        routeProfile
+      );
       
       if (route) {
         setOsrmRoute(route);
@@ -956,7 +667,7 @@ export default function AddisMap() {
     }
     
     setShowRoute(!showRoute);
-  }, [userLocation, currentLocation, showRoute, showStatus]);
+  }, [userLocation, currentLocation, showRoute, showStatus, routeProfile]);
 
   // Copy to clipboard
   const copyToClipboard = useCallback(() => {
@@ -1001,21 +712,13 @@ export default function AddisMap() {
 
   // Handle map click
   const handleMapClick = useCallback((lng: number, lat: number) => {
-    // Snap to nearest 3x3 meter grid
-    const snapped = snapToGrid(lat, lng);
-    
-    // Check if within Addis Ababa bounds
-    if (snapped.lat < ADDIS_BOUNDS.south || snapped.lat > ADDIS_BOUNDS.north || 
-        snapped.lon < ADDIS_BOUNDS.west || snapped.lon > ADDIS_BOUNDS.east) {
+    if (lat < ADDIS_BOUNDS.south || lat > ADDIS_BOUNDS.north || 
+        lng < ADDIS_BOUNDS.west || lng > ADDIS_BOUNDS.east) {
       showStatus("Location is outside Addis Ababa coverage area", "error");
       return;
     }
     
-    // Select the grid square (don't move the map)
-    setSelectedGrid(snapped);
-    
-    // Get location data for the selected grid
-    getLocationFromCoords(snapped.lat, snapped.lon);
+    getLocationFromCoords(lat, lng);
   }, [getLocationFromCoords, showStatus]);
 
   // Clean up old cache entries periodically
@@ -1033,19 +736,18 @@ export default function AddisMap() {
   }, []);
 
   return (
-    <div className="relative w-full h-screen bg-gray-50">
+    <div className="relative w-full h-screen bg-gradient-to-br from-slate-50 via-slate-100 to-slate-200 dark:from-slate-950 dark:via-slate-900 dark:to-slate-800">
       {/* Map */}
       <Card className="absolute inset-0 rounded-none border-0 shadow-none">
         <AddisMapComponent
           center={mapCenter}
           zoom={mapZoom}
+          theme={theme}
         >
           <MapStyleSwitcher style={mapStyle} />
           <MapClickHandler onMapClick={handleMapClick} />
           <GridOverlay visible={showGrid} onGridClick={(lat, lon) => {
-            const snappedGrid = snapToGrid(lat, lon);
-            setSelectedGrid(snappedGrid);
-            console.log('Grid square selected:', snappedGrid);
+            getLocationFromCoords(lat, lon);
           }} selectedGrid={selectedGrid} />
           <LocationMarker location={currentLocation} shouldFlyTo={false} />
           <UserLocationMarker location={userLocation} />
@@ -1064,17 +766,17 @@ export default function AddisMap() {
       </Card>
 
       {/* Control Panel */}
-      <Card className="absolute top-4 left-4 w-96 bg-white/95 backdrop-blur-sm shadow-lg">
+      <Card className="absolute top-4 left-4 w-96 bg-white/90 dark:bg-slate-900/90 backdrop-blur-md border border-slate-200/70 dark:border-slate-700 shadow-[0_20px_50px_-20px_rgba(15,23,42,0.45)]">
         <div className="p-6 space-y-4">
           {/* Header */}
           <div className="flex items-center gap-2">
-            <h1 className="text-xl font-bold text-gray-900">🇪🇹 Addis 3 Words</h1>
+            <h1 className="text-xl font-bold text-gray-900 dark:text-slate-100">Addis 3 Words</h1>
           </div>
 
           {/* Search Section */}
           <div className="space-y-2">
             <Input
-              placeholder="Enter 3 Amharic words (e.g., ቅጠል.አልብወታዊ.ሹሌን)"
+              placeholder={searchPlaceholder}
               value={searchWords}
               onChange={(e) => setSearchWords(e.target.value)}
               onKeyPress={(e) => e.key === "Enter" && searchByWords()}
@@ -1099,14 +801,34 @@ export default function AddisMap() {
             </Button>
           </div>
 
+          {/* Language Selector */}
+          <div className="space-y-2">
+            <label className="text-sm font-medium text-gray-700 dark:text-slate-200">
+              Words Language
+            </label>
+            <select
+              value={searchLanguage}
+              onChange={(e) => setSearchLanguage(e.target.value as "amharic" | "english")}
+              className="w-full px-3 py-2 text-sm border border-gray-300 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent"
+            >
+              <option value="amharic">Amharic</option>
+              <option value="english">English</option>
+            </select>
+          </div>
+
           {/* Result Section */}
           {currentLocation && (
-            <div className="space-y-3 p-4 bg-gray-50 rounded-lg border border-blue-200">
+            <div className="space-y-3 p-4 bg-gray-50 dark:bg-slate-800/80 rounded-lg border border-blue-200 dark:border-slate-700">
               <div className="space-y-2">
-                <div className="text-lg font-bold text-gray-900 font-[Noto+Sans+Ethiopic]">
+                <div
+                  className={cn(
+                    "text-lg font-bold text-gray-900",
+                    searchLanguage === "amharic" && "font-amharic"
+                  )}
+                >
                   {currentLocation.words}
                 </div>
-                <div className="text-sm text-gray-600 flex items-center gap-1">
+                <div className="text-sm text-gray-600 dark:text-slate-300 flex items-center gap-1">
                   <MapPin className="w-3 h-3" />
                   {currentLocation.lat.toFixed(6)}, {currentLocation.lon.toFixed(6)}
                 </div>
@@ -1178,16 +900,63 @@ export default function AddisMap() {
             </Button>
           </div>
 
+          {/* Route Mode Selector */}
+          <div className="space-y-2">
+            <label className="text-sm font-medium text-gray-700 dark:text-slate-200 flex items-center gap-1">
+              <Route className="w-3 h-3" />
+              Route Mode
+            </label>
+            <select
+              value={routeProfile}
+              onChange={(e) => {
+                setRouteProfile(e.target.value as "driving" | "cycling" | "walking");
+                if (showRoute) {
+                  setShowRoute(false);
+                  setOsrmRoute(null);
+                }
+              }}
+              className="w-full px-3 py-2 text-sm border border-gray-300 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent"
+            >
+              <option value="driving">Drive</option>
+              <option value="cycling">Bike</option>
+              <option value="walking">Walk</option>
+            </select>
+          </div>
+
+          {/* Theme Toggle */}
+          <div className="space-y-2">
+            <label className="text-sm font-medium text-gray-700 dark:text-slate-200 flex items-center gap-1">
+              {theme === "dark" ? <Moon className="w-3 h-3" /> : <Sun className="w-3 h-3" />}
+              Theme
+            </label>
+            <div className="grid grid-cols-2 gap-2">
+              <Button
+                variant={theme === "light" ? "default" : "outline"}
+                size="sm"
+                onClick={() => setTheme("light")}
+              >
+                Light
+              </Button>
+              <Button
+                variant={theme === "dark" ? "default" : "outline"}
+                size="sm"
+                onClick={() => setTheme("dark")}
+              >
+                Night
+              </Button>
+            </div>
+          </div>
+
           {/* Map Style Selector */}
           <div className="space-y-2">
-            <label className="text-sm font-medium text-gray-700 flex items-center gap-1">
+            <label className="text-sm font-medium text-gray-700 dark:text-slate-200 flex items-center gap-1">
               <Layers className="w-3 h-3" />
               Map Style
             </label>
             <select
               value={mapStyle}
               onChange={(e) => setMapStyle(e.target.value as keyof typeof MAP_STYLES)}
-              className="w-full px-3 py-2 text-sm border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent"
+              className="w-full px-3 py-2 text-sm border border-gray-300 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent"
             >
               {Object.entries(MAP_STYLE_NAMES).map(([key, name]) => (
                 <option key={key} value={key}>
@@ -1206,18 +975,21 @@ export default function AddisMap() {
               onChange={(e) => setShowGrid(e.target.checked)}
               className="w-4 h-4 text-blue-600 rounded focus:ring-blue-500"
             />
-            <label htmlFor="grid-toggle" className="text-sm text-gray-700 cursor-pointer flex items-center gap-1">
+            <label htmlFor="grid-toggle" className="text-sm text-gray-700 dark:text-slate-200 cursor-pointer flex items-center gap-1">
               <Grid3X3 className="w-3 h-3" />
               Show 3m grid
             </label>
           </div>
+          <div className="text-xs text-gray-500 dark:text-slate-400">
+            Grid lines appear at zoom level 16 or higher.
+          </div>
 
           {/* Info Section */}
-          <div className="text-xs text-gray-600 space-y-1 pt-2 border-t">
-            <div><strong>📍 Coverage:</strong> Addis Ababa area</div>
-            <div><strong>📏 Precision:</strong> ±3 meters</div>
-            <div><strong>🔢 Grid:</strong> 3m × 3m squares</div>
-            <div><strong>🎯 Click:</strong> Any location to get words</div>
+          <div className="text-xs text-gray-600 dark:text-slate-300 space-y-1 pt-2 border-t dark:border-slate-700">
+            <div><strong>Coverage:</strong> Addis Ababa area</div>
+            <div><strong>Precision:</strong> ±3 meters</div>
+            <div><strong>Grid:</strong> 3m × 3m squares</div>
+            <div><strong>Click:</strong> Any location to get words</div>
           </div>
 
           {/* Status Message */}
